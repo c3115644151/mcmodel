@@ -53,18 +53,14 @@ def _mod_root(root: Path) -> Path:
 PROJECT_ROOT = _mod_root(ROOT)
 # The project's own content pipeline, as opposed to the reusable toolkit. Project-owned scripts run
 # with the mod checkout as their working directory: tools are not content, and content is not tools.
-PROJECT_PIPELINE = PROJECT_ROOT / "scripts/pipeline"
-#: Where a project's own scripts may live, in the order the package layout is expected to fill up.
-#: A project moves its generators category by category; the flat directory stays last so a checkout
-#: halfway through the move keeps resolving every command.
+PROJECT_PACKAGE = PROJECT_ROOT / "pipeline"
+PROJECT_PIPELINE = PROJECT_ROOT / "scripts" / "pipeline"
+#: Where a project's own scripts may live. The package is the one home; its groups are discovered
+#: instead of listed, so adding `ops/` or a future group does not need a toolkit release. The flat
+#: directory stays last so a checkout halfway through a move keeps resolving every command.
 PROJECT_SCRIPT_DIRS = (
-    PROJECT_ROOT / "pipeline",
-    PROJECT_ROOT / "pipeline" / "generators",
-    PROJECT_ROOT / "pipeline" / "installers",
-    PROJECT_ROOT / "pipeline" / "preview",
-    PROJECT_ROOT / "pipeline" / "audits",
-    PROJECT_ROOT / "pipeline" / "reports",
-    PROJECT_ROOT / "pipeline" / "tests",
+    PROJECT_PACKAGE,
+    *sorted(path for path in PROJECT_PACKAGE.rglob("*") if path.is_dir()),
     PROJECT_PIPELINE,
 )
 
@@ -161,12 +157,20 @@ def run_script(script: str, extra: list[str], verb: tuple[str, ...] = ()) -> int
     if not path.exists():
         print(f"missing script: {path}", file=sys.stderr)
         return 2
+    # The interpreter follows the suffix, because a project's tooling is not all Python: the gate
+    # dispatcher is PowerShell and the release-notes writer is Node. Keeping that dispatch here is
+    # what lets every project script go through the same runner and the same command table.
     if script.endswith(".ps1"):
-        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)] + extra
+        # pwsh when it exists: Windows PowerShell 5.1 reads a BOM-less script as ANSI, so a
+        # project whose comments are Chinese can fail to parse under it while parsing fine in 7.
+        shell = "pwsh" if shutil.which("pwsh") else "powershell"
+        command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)] + extra
+    elif script.endswith((".mjs", ".js")):
+        command = ["node", str(path)] + extra
     else:
         command = [interpreter(), str(path)] + extra
     # A project-owned script expects the mod checkout as cwd; an engine script works in the toolkit.
-    project_owned = path.parent in PROJECT_SCRIPT_DIRS
+    project_owned = PROJECT_PACKAGE in path.parents or path.parent == PROJECT_PIPELINE
     # Both layouts get the same treatment: the runner supplies the import roots, so neither an engine
     # script nor a project script has to insert them itself. A project script additionally needs its
     # own checkout on the path, because its package (`pipeline.*`) lives at the project root.
@@ -174,7 +178,18 @@ def run_script(script: str, extra: list[str], verb: tuple[str, ...] = ()) -> int
     if project_owned:
         roots.insert(0, str(PROJECT_ROOT))
     existing = os.environ.get("PYTHONPATH", "")
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(roots + ([existing] if existing else [])))
+    # Temp files belong under the project's build/, never under whichever directory the script
+    # happened to start in: a gate that calls mkdtemp() without a dir used to drop `tmpXXXX` into
+    # the toolkit root when the caller had no TEMP set, and the purity gate then failed on its own
+    # leftovers.
+    scratch = PROJECT_ROOT / "build" / "tmp"
+    try:
+        scratch.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    env = dict(os.environ,
+               PYTHONPATH=os.pathsep.join(roots + ([existing] if existing else [])),
+               TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
     return subprocess.run(command, cwd=PROJECT_ROOT if project_owned else ROOT, env=env).returncode
 
 

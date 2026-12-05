@@ -30,7 +30,9 @@ def spec_file(payload: dict) -> Path:
     unset for some children) dropped those files into the checkout: six tmp*.json per run, committed
     by nobody and noticed by someone. The directory is cleaned up by the caller instead.
     """
-    directory = tempfile.mkdtemp(prefix="install-plan-")
+    scratch = Path(__file__).resolve().parents[2] / "build" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    directory = tempfile.mkdtemp(prefix="install-plan-", dir=scratch)
     atexit.register(shutil.rmtree, directory, True)
     path = Path(directory) / "spec.json"
     path.write_text(json.dumps(payload), encoding="utf-8")

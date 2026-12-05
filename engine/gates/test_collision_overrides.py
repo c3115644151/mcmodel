@@ -114,7 +114,9 @@ class OverrideFileTests(unittest.TestCase):
         self.assertEqual(apply_collision.load_overrides(missing), {})
 
     def test_non_object_file_is_rejected(self):
-        directory = Path(tempfile.mkdtemp(prefix="collision-overrides-"))
+        scratch = Path(__file__).resolve().parents[2] / "build" / "tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="collision-overrides-", dir=scratch))
         self.addCleanup(shutil.rmtree, directory, True)
         path = directory / "overrides.json"
         path.write_text(json.dumps([1, 2, 3]), encoding="utf-8")

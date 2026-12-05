@@ -265,7 +265,9 @@ COMMANDS_ENGINE: tuple[Command, ...] = (
             needs_game=True),
 )
 
-STAGES = ("source", "build", "gate", "observe")
+#: Project operations (gate dispatch, release notes, PR merge, delivery) are tooling too, so they
+#: get a stage instead of living as loose scripts at the checkout root.
+STAGES = ("source", "build", "gate", "observe", "ops")
 NORMALIZERS: frozenset[str] = frozenset({"norm-light", "norm-particles", "norm-icons"})
 
 def _project_table_path() -> Path | None:

@@ -26,7 +26,12 @@ DEFECTS = ("detached", "no-model", "error")
 class CollisionHugsModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.out = Path(tempfile.mkdtemp()) / "audit.json"
+        # Keep scratch inside the toolkit's own build/: mkdtemp() with no dir falls back to
+        # the process cwd when TEMP is unset, which drops tmpXXXX into the toolkit root and
+        # then trips the purity gate on its own leftovers.
+        scratch = Path(__file__).resolve().parents[2] / "build" / "tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        cls.out = Path(tempfile.mkdtemp(dir=scratch)) / "audit.json"
         # 全状态要 4.5 分钟（84 方块 315 个变体行），CI 里跑默认状态（约 35 秒）；
         # 想连变体一起扫就设 COLLISION_AUDIT_ALL=1，本地或 nightly 用。
         extra = ["--all-states"] if os.environ.get("COLLISION_AUDIT_ALL") else []
