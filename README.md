@@ -1,324 +1,202 @@
-# mcmodel — Minecraft 模型实装工具
+# mcmodel：把一个 .bbmodel 标准化装进 Minecraft
 
-把 Blockbench 工程翻译成方块资源。
+## 一句话
 
-工具不生产"看起来差不多"的模型。它生产两样东西：可被构建失败拦住的**不变量**，和可被人复核的**证据**。
-产物（blockstates / models / textures / icons / loot / lang）只是这两者的副产品。
+一件家具在 Blockbench 里是一个文件，在游戏里却是**七样东西同时正确**：方块模型、贴图、方块状态、物品定义、背包图标、碰撞盒、掉落与名字。
+这个工具把"从文件到可玩"固定成一条有顺序的流程，每一步都能单独重跑，并且在最后检查有没有走样。
 
+它不建模。建模还在 Blockbench；它负责**实装**——把美术文件变成游戏认得的东西。
+
+---
+
+## 一件家具装进游戏，要同时产出这些
+
+| 产物 | 在游戏里对应什么 | 错了会怎样 |
+|---|---|---|
+| 方块模型 | 世界里的形状 | 变形、贴图错位、某些面消失 |
+| 贴图（含染色、粒子） | 表面颜色、破坏时的碎屑 | 颜色不对、拆掉时飞出别的方块碎屑 |
+| 方块状态（blockstate） | 朝向、多格拼接、开关状态 | 放下去转不了向、两块拼不上、门打不开 |
+| 物品定义 | 背包里、手里、掉在地上 | 手里拿的是方块、图标不显示 |
+| 背包图标 | 背包/创造栏里的小图 | 显示成 3D 模型，或尺寸不对 |
+| 碰撞盒 | 能不能走上去、能不能穿过去 | 看着能过实际撞墙，或悬空走路 |
+| 掉落表、名字、创造栏归属 | 拆了掉什么、叫什么、在哪一页 | 拆了不掉、显示 `block.mod.xxx`、创造栏找不到 |
+
+所谓"标准化导入"，就是这七样一次成型，而且每次重跑结果一样。手改其中任何一样，下一次生成都会被覆盖——所以真源只能是美术文件加一份小小的配置。
+
+---
+
+## 标准导入只有一条命令
+
+写一份配置，声明"这个文件叫什么方块、要不要图标"：
+
+```json
+{ "source": "artwork/model_sources/wardrobe/wardrobe.bbmodel",
+  "block_id": "wardrobe",
+  "icon": true,
+  "mod_id": "dwelling_craft" }
 ```
-python -m mcmodel list          # 这个工具能做什么（按管线阶段分组）
-python -m mcmodel doctor        # 环境是否足以跑起来
-python -m mcmodel gate          # 先整批重建资源，再跑所有门
-python -m mcmodel gate --no-build   # 只跑门（资源已是最新时）
-python -m mcmodel run <name> -- <args>   # 跑单个命令
-```
-
-在 `tools/` 目录下运行，或用项目 venv 的解释器（门需要 Pillow；观测层的预览/截图工具还要 numpy）。
-
-**66 条命令**：source 3 / build 27 / gate 28 / observe 8，其中 25 条是与项目无关的 engine、41 条编码本项目内容
-（`python -m mcmodel list --universal` 只列前者）。`list` 里的表是权威，本文只解释为什么这样分层。
-
-## 安装
-
-mcmodel 不是一个能独立运行的 CLI。生成器要往 `src/main/resources/assets/<mod_id>/` 写资源，
-门要读同一棵树，`jar` 与 `processResources` 跑的是 mod 工程的 Gradle 任务 —— 所以它**与一个
-Minecraft mod 工程同仓**，标准接法是 submodule：
 
 ```bash
-git clone --recursive https://github.com/<owner>/<your-mod>.git
-cd <your-mod>/tools
-python -m mcmodel doctor
+python -m mcmodel run install piece.json --dry-run   # 先看它打算做什么，不动任何文件
+python -m mcmodel run install piece.json             # 按这个计划执行
 ```
 
-依赖三项，缺哪项 `doctor` 会直接报出来，不用猜：
+`install` 自己不做任何事，它只是把下面这些步骤按顺序排起来。中途失败时，它会告诉你哪一步错了、以及怎么单独重跑那一步——这正是它比"一个万能脚本"好用的地方。
 
-| 依赖 | 用在哪 | 缺了会怎样 |
-|---|---|---|
-| Python 3.10+ 与 Pillow | 全部生成器与门 | 什么都跑不了 |
-| numpy | `preview-*` / `source-view` 等观测工具 | 观测层不可用（生成与门照常） |
-| JDK 25 + 工程里的 Gradle wrapper | `gradle:` 开头的命令（`jar`、`process-resources`） | 只有这类命令失败 |
-| Node 22+ | 仅 observe 阶段（`mcpfabric/`） | 只能做静态侧，不能进游戏看 |
+---
 
-已存在的工程换成：
+## 七个步骤，各自在解决什么
+
+### 1. 读懂源文件
+
+先弄清这个 `.bbmodel` 到底是什么：几个方块、每个面用了贴图哪一块、贴图多大、有没有被隐藏的辅助元素。
+
+**典型错误**：贴图分辨率没写，uv 缩放就无从推导，一面会读成整张图；把作者的辅助方块当成正式几何导入。
+
+`source-info` 回答"里面有什么"，`uv-audit` 负责"每个源都必须声明分辨率"。
+
+### 2. 几何：把编辑器的形状变成游戏的形状
+
+`import-bbmodel` 负责主体：元素、面、uv 全部落到游戏要求的 0..16 网格上。
+再加三种常见变形：
+
+- `bake-rotation`：编辑器里的旋转，游戏加载器不一定认，先烘进几何；
+- `split-parts`：一整个衣柜拆成"门/柜体"等部件，方块状态才能单独开关；
+- `seated`：在底座上"坐"一个东西（花盆放上架子）。
+
+**典型错误**：多格建筑整块导入，缝上的面互相压着，游戏里闪烁；旋转没烘，物件歪着。
+
+### 3. 贴图：颜色、透明、碎屑
+
+贴图要解码成游戏能读的格式，还要处理三件编辑器里不存在的事：
+
+- **透明**：编辑器是半透明混合，游戏超过一半透明直接裁掉，纸灯会变实心砖；
+- **染色**：家具的木色、布色按调色板生成，不是一张张手画；
+- **粒子**：方块被拆时飞出的碎屑用哪张图，模型里要单独指一个存在的贴图。
+
+`norm-light` 修"画稿压暗与游戏环境光重复压暗"的问题，`norm-particles` 保证每个模型的粒子指向真实存在的图。
+
+### 4. 接线：让游戏知道它是个什么东西
+
+- **方块状态**：朝向怎么转、多格怎么拼、门开/关对应哪套模型；
+- **物品定义**：背包里显示什么、手里拿什么、掉地上是什么；
+- **掉落与名字**：拆了掉什么、中文名叫什么、进创造栏哪一页。
+
+**典型错误**：模型做对了，但方块状态没写朝向，四个方向长得一样；物品定义指错模型，背包里变成一个莫名其妙的方块。
+
+### 5. 碰撞：能不能走上去
+
+碰撞盒是独立数据。工具的解法是"先算一次，再改结果"：
+
+```bash
+python -m mcmodel run collision-solve-all --only wardrobe   # 算一遍，结果落成文件
+python -m mcmodel run collision-apply --artifact build/collision/wardrobe.json --block-id wardrobe
+```
+
+算一次要几十秒到几分钟，所以不在交互时反复算；人只需要改那份结果文件，改完整格替换，不留"改了一半"的状态。
+
+### 6. 背包图标：把 3D 模型压成一张平面图
+
+背包里那个小图标不是模型截图，而是按游戏自己的相机角度（固定的俯视角）提前画出来的一层平面图。
+工具的职责是让这张图和原版图标**尺寸、位置完全一致**：满格方块的长边 15.7 像素、居中、贴底，误差不超过半个像素。
+
+**它只是第 6 步。** 上游任何一步错了——几何歪了、贴图错位、朝向没接线——图标都会忠实地把错误画出来，而且看起来"挺像那么回事"。
+
+### 7. 检查：让错误在构建时停下
+
+上面每一步都可能"看起来对"。所以每一步之后都有一批自动检查，不合格就中断构建：
+
+- 钱堆 238 个阶段，每个阶段只能比上一阶段高；
+- 最后一级模型的零件数必须等于美术文件里的数量（漏一个方块，人眼看不出）；
+- 每个贴图引用必须真的存在；
+- 每个物品定义必须指回背包图标，否则背包里退回 3D 模型；
+- 方块状态引用的模型必须存在，多格的每个朝向都要能拼上。
+
+工具自带 25 条通用检查（命令表、可移植性、碰撞盒合法性等），这个家具项目自己另有 27 条会进 CI。
+
+---
+
+## 十分钟上手
+
+需要 Python 3.10 以上 + Pillow；想进游戏看画面另需 JDK 25、Gradle、Node 22 以上（可选）。
+
+```bash
+python -m mcmodel doctor          # 环境齐不齐，缺什么直接说
+python -m mcmodel list            # 能做什么（这张表是权威）
+python -m mcmodel list --universal  # 只看"不认识你项目"的那部分
+python -m mcmodel gate            # 重新生成 + 全部检查（第一次几分钟）
+python -m mcmodel gate --no-build # 只跑检查（几十秒）
+python -m mcmodel run source-info --source artwork/model_sources/wardrobe/wardrobe.bbmodel
+```
+
+为什么完整检查要先把资源重新生成一遍？因为检查读的是磁盘上的文件。如果文件是上一轮的旧货，检查就会给出"已经修好"的假结论。这不是顺手做的，是被这个坑咬过。
+
+---
+
+## 出问题了怎么查
+
+1. 先跑 `doctor`。九成的"跑不起来"是环境缺东西。
+2. 看失败的是哪一项检查，别急着重跑全部；单独跑那一项，几十秒出结果。
+3. 检查说"文件对不上"时，先看是不是旧文件。
+4. 截图看着不对，先怀疑截图本身：模型改完没重载、重载后有 25 秒加载遮罩、机位根本没对着主体。
+
+---
+
+## 为什么不能直接改 JSON
+
+因为产物是生成的。手改会被下一次生成覆盖，而"下一次"往往发生在别人机器上或 CI 里。
+所有调整都要回到两个地方：**美术文件**，或者**项目的规矩**（命名、朝向、图标要不要、颜色怎么分族）。
+
+判断标准很简单：改完重跑一遍，结果不变，才算改对了地方。
+
+---
+
+## 它管不到的地方
+
+- **离线渲染不能当验收**：它不模拟游戏的透明裁切、不剔除背面、取贴图的方式也不同，只能回答"几何对不对"。
+- **真机截图才作数**，而且要在没暂停、窗口在前台的客户端上拍。暂停的世界不会重绘，拍出来的一切判断都是假的。
+- **美术判断不在工具里**：像不像、好不好看，只能人看。
+
+---
+
+## 给别的项目用：工具是手艺，项目是规矩
+
+- **工具层**（`tools/`）：只认"文件路径、模型、方块 id"，不知道你做的是家具还是机械，可以原样搬给别的项目。
+- **项目层**（`pipeline/`）：这个 mod 自己的规矩——有哪些件、叫什么名字、图标多大、哪些检查必须过。
 
 ```bash
 git submodule add https://github.com/c3115644151/mcmodel.git tools
-git submodule update --init --recursive
+python -m mcmodel doctor
 ```
 
-## 一条命令跑引擎层
+然后在项目里放一份命令清单，写你自己的家具和检查。判断一个功能该放哪层只有一个标准：**工具层能不能在完全不知道你项目的前提下跑通。** 能就放工具层；不能就放项目层，并配一条检查。
 
-```bash
-python -m mcmodel run install piece.json --dry-run   # 先看计划，不动 src
-python -m mcmodel run install piece.json             # 按计划执行
-```
+---
 
-spec 只有两个必填键（`source`、`block_id`），可选 `model_out` / `texture_out` / `icon` / `mod_id` / `notes`。
-未知键直接报错——被静默忽略的设置比缺失更危险。`install` 只是把 registry 里的命令按管线顺序排起来，
-写不出任何内容；某一步失败时它告诉你用 `mcmodel run <name>` 单独重跑。
+## 常见误会
 
-## 六十秒上手
+**"这不就是个图标工具吗？"**
+图标是第 6 步的一个产物，也是唯一"小到能一眼看见"的产物，所以最容易被当成全部。真正的工作量在第 1–5 步：几何、贴图、接线、碰撞。
 
-```bash
-python -m mcmodel list                      # 66 条命令，四个阶段
-python -m mcmodel gate --no-build           # 28 个门全跑，不重跑生成器
-python -m mcmodel gate --no-build gate-particle   # 单跑一条门，秒级
-python -m mcmodel build prepare-<piece>       # 只重生成一个模型的资源
-python -m mcmodel shot --out build/x.png --scene scene.js --reload
-```
+**"为什么背包图标不是一张 PNG？"**
+除钱币外，家具图标是把 3D 模型按游戏相机画出来的平面图。改了模型，图标跟着变，不会出现"模型改了图标还是旧的"。钱币本来就是平面贴图，所以是例外。
 
-`gate` 不带 `--no-build` 时会先重跑 19 条批处理生成器，再跑需要的门。这不是顺手做的：
-"门读到了上一轮的旧产物，于是报出了一个已经修好的错"是本工具最常见的假阳性来源。
+**"为什么每次构建都要重新生成？"**
+生成物也是仓库的一部分。重新生成再检查，才能保证"仓库里提交的"和"真正打出来的包"是同一份。
 
-## 为什么要这个工具
+**"为什么有些检查只能在我电脑上跑？"**
+进游戏截图要真的启动客户端；CI 上跑的是不需要游戏的那部分检查。
 
-Blockbench 的视口与 Minecraft 的方块渲染管线**不等价**，而且差异是静默的：
+---
 
-| 差异 | 后果 |
-|---|---|
-| 模型的 uv 空间固定 0..16，美术贴图尺寸任意 | 缩放算错，一面读成整张图或读进空白区 |
-| 视口做 alpha 混合，游戏走 `ALPHA_CUTOUT 0.5` 硬裁 | 纸灯变实心砖，或变奶油砖 |
-| 视口剔除近侧壳面，方块模型不按顶点序剔除 | 源里看得见的内芯，游戏里永远看不见 |
-| 一个模型的所有 quad 共用一个 render type | **元素顺序就是绘制顺序**，写反了芯被壳盖住 |
-| 模型与 atlas 只在启动时烘焙 | 改完模型看截图，看到的是加载遮罩 |
-| 1 格 = 16 px | 4 px 的物件天然读作"小块"，与贴图精度无关 |
+## 现在的规模（以 `list` 为准）
 
-这六条每一条都真的让我做错一次，其中两条各错了两次。人的眼睛在小图上也不可靠——同一张 1200 px 的图里，
-我把并排的两个立方体读成一个、把光照压暗的橙读成"大片米黄"。所以工具的第一职责不是生成，是**把看不见的错变成数字**。
+- 143 条命令 = 工具层 60 + 本项目 83。
+- 自动检查：工具 25 条，本项目 27 条进 CI。
+- 一次完整"重新生成 + 全部检查"约 4 分钟；只跑检查几十秒。
 
-## 三条支柱
+---
 
-### 1. translate — 把源文件变成资源
+## 想改一条规矩？
 
-从 `.bbmodel` 直接生成，不手改 JSON。多格结构切成 per-cell 模型（缝平面上的面会被裁掉，所以"sliced"必须
-自己声明 `RenderShape.MODEL`，否则整块隐形）。GUI 图标、item model、loot、tags、lang 同批产出。
-
-```
-python -m mcmodel import-bbmodel <source.bbmodel> <block_id>
-python -m mcmodel split-cells <model.json> <out_dir> --columns 3
-python -m mcmodel gen-icons <model.json>
-```
-
-### 2. gate — 把渲染语义陷阱变成断言
-
-每个门对应一次真实失败，不是"以防万一"：
-
-| 门 | 它挡住的那次事故 |
-|---|---|
-| `gate-render-semantics` | 不透明壳包住命名内芯（灯芯永远看不见）；半透明壳被排在内芯之前（奶油砖）；写了 `render_type` 却没生效 |
-| `gate-slices` | 分片方块没声明 `RenderShape.MODEL`，整块隐形 |
-| `gate-party-lights` | uv 缩放错、贴图只采到顶上几行、alpha 与源不一致 |
-| `gate-<piece>` | 键宽/缝隙/黑键比例漂移 0.02 px 后，键盘图案被剪切 |
-| `gate-lang` | 新增方块漏了 zh_cn，游戏里显示 `block.mod.x` |
-| `gate-collision` | 碰撞表与模型脱钩（改了模型忘记重算 Shapes） |
-| `gate-imports` | `collision/`、`common/` 被"grep 到没人用"为由删除，而真正 import 它们的是 `from run import …` 这种经 `sys.path` 注入的写法 |
-
-```
-python -m mcmodel gate                 # 全部：先跑 19 条批处理 build 命令，再跑门
-python -m mcmodel gate gate-lang       # 单个：只跑它声明的 requires，不重建整个项目
-python -m mcmodel gate --no-build      # 全部门，跳过重建
-```
-
-全量跑为什么先重建：每个生成器都会重写 src 里的模型，而 `norm-light` / `norm-particles`
-只清理它在 src 里看到的东西。先跑门后跑生成器，门检查的是生成器还没覆盖的旧文件——
-它会在正确的断言上给出错误的结论。这条链与 `build.gradle` 的 `processResources` 依赖一致。
-
-### 3. observe — 让"看一眼"这件事可信
-
-这是最容易骗人的一层。截图有三个陷阱：改模型不会自动重载（模型在启动时烘焙）；重载后的 25 秒内抓到的是
-加载遮罩；机位不对时画面里根本没有主体。
-
-```
-python -m mcmodel source-view --source artwork/model_sources/<piece>/<name>.bbmodel [--reuse]
-python -m mcmodel shot --piece <piece> --reload
-python -m mcmodel sweep --piece <piece> --param SHELL_ALPHA --values 100,140,180
-python -m mcmodel compare --piece <piece> --viewport build/blockbench_source_previews/x.png \
-    --live build/shots/y_c.png
-python -m mcmodel ship <piece>           # 生成 → 门 → 重载 → 截图 → 普查
-```
-
-这一层的六个命令都分发到同一个脚本 `deploy/model.py`（表里 `verb=` 就是它的子命令），所以每 piece 的参数只在
-`model.py` 的 `PIECES` 注册表写一次：源模型、生成器、门、作业文件、裁切框。`shot` 会等 unpaused 世界、可选重载、
-按作业文件摆场、拍完裁切并给出色分布，判定为遮罩就重拍并最终拒绝交付。
-`sweep` 每档都重建+摆场+重载+截图，结束后恢复源文件——不会把树留在最后一个试过的值上。
-`compare` 是交付前的必做一步：源视口与实机并排，附两边各自的色分布。
-
-**离线渲染不是判据**。`preview-model` 不做 mip、不剔除背面，uv 采样也与游戏不同；它只回答"几何对不对"。
-
-## 命令全表
-
-`python -m mcmodel list` 输出权威列表。阶段含义：
-
-- **source** — 读美术文件，确立构建可以依赖的事实（解析、uv 审计、源视口、贴图解码）
-- **build** — 生成资源（导入、切片、烘焙、图标、归一化）
-- **gate** — 断言不变量；坏构建必须在这里失败
-- **observe** — 看运行中的游戏，并让这次"看"可信
-
-## 通用核心 vs 项目内容
-
-命令表里混着两种东西，这条边界决定这张表能不能交给别人用：
-
-| 归属 | 含义 | 现在 |
-|---|---|---:|
-| `engine` | 收一个路径 / 模型集 / id 就能工作，不知道本项目有哪些件 | 58 |
-| `project` | 编码某个项目的内容：件清单、物品 id、只对某件资产成立的门 | 66 |
-
-```bash
-python -m mcmodel list --universal   # 只列 engine
-```
-
-分界由加载决定：`<project>/pipeline/registry.py`（旧检出为 `scripts/pipeline/commands.py`）里的 `COMMANDS` 就是 project 集，
-没有这个文件就只有 engine 集。关键词扫描分不清「默认 mod_id」和「一件真资产」，
-所以不靠扫描；`gate-registry` 守脚本存在、命名与归属推导。
-
-走向其它使用者的顺序是：**先把 project 命令搬出工具仓库**（内容归项目），再让 engine 层的几何、
-IO、图标拟合变成别的项目可以直接 import 的库。反过来做，通用库会继续长在内容脚本堆里。
-## 碰撞：求解一次，改结果
-
-碰撞求解（体素化 + 纹理覆盖判定）实测**以分钟计**：一件复杂家具约 60 秒，8 个分段扫一遍就是 8 分钟。
-所以交互式调参不重跑求解，而是先把结果落成工件，人再改工件：
-
-```bash
-python -m mcmodel run collision-solve-all --only table                      # 求解，落 build/collision/table.json
-python -m mcmodel run collision-apply --artifact build/collision/table.json --block-id table   # 出 Java
-```
-
-求解器本身是模块（`engine.collision.run`），不再有一个能 chdir 进去的 `tools/collision/`：
-单次求解用 `python -m engine.collision.run <src.bbmodel> --json <out> --no-validate`，PYTHONPATH 指工具仓根。
-
-`artwork/overrides/collision_overrides.json` 里按 `block_id → cells → 盒列表` **整格替换**：替换而不是打补丁，
-因为半应用的状态没人能读回来；文件即答案，`--check` 负责把它和工件对齐（格子必须存在、盒必须在 0..16、min < max）。
-
-`--max-boxes / --max-air` **已删除**。2026-11-30 实测：一次 `solve_zero_exposure` 约 **450 秒**，
-且同一模型在 `seg=1/2/4/6` 下输出完全相同（7 box / 12.76%）——它花一小时只给出默认答案。
-留下一个假旋钮比删掉更糟：真实调节入口是上面的 `--json` 工件 + 整格覆盖。
-## 目录
-
-```
-tools/
-  mcmodel/            ← 本工具：命令表 + 分发器（不重复实现逻辑）
-    registry.py       命令表，一个命令一行，说明它属于哪一阶段
-    cli.py            python -m mcmodel
-  engine/             ← 纯库：不认识某个项目，不 import deploy
-    kernel.py         Workspace / Command / Report / errors
-    project.py        唯一读工程数据的模块（mod_id、资源根、artwork、插件）
-    mesh/ icons/ collision/ model/ studio/ gates/
-    studio/static/    工作室页面与脚本（*.html + *.js）
-  deploy/             ← 薄命令入口（≤ 80 行/文件）+ _entry.py（按路径运行的唯一 sys.path 垫片）
-    IMPLEMENTATION_CONTRACT.md   实装契约：一个模型完成前必须逐条判定的跨学科决策
-  mcpfabric/          ← 与运行中的客户端通信（截图、方块、脚本）
-  mcpmod/             ← 备用桥：只在需要 UI 输入（JEI overlay、自绘界面）时才用
-```
-
-入口文件留在 `deploy/` 是因为 `build.gradle`、runbook 与项目脚本按文件名引用它们；实现全部在
-`engine/`，入口只解析参数、调库、打印。分层的载体是 `registry.py`、这份索引和
-`architecture-audit` 的预算，不是文件夹本身。
-
-没有登记在表里的脚本不是"待整理"，而是三种已知状态：生成器的私有实现（被上面某个命令 import）、
-只跑一次的调查脚本、以及死路线留下的实现。判断一个脚本属于哪种，看 `build.gradle` 有没有引用它、
-有没有别的脚本 import 它——两者皆无的不该再被调用。
-
-## 一个模型从源文件到验收
-
-1. `source-view` 截源视口（Blockbench 开着也能截），存 `build/blockbench_source_previews/<name>.png`
-2. `inspect` 读出 cubes / 每面 uv / resolution / 贴图尺寸；`uv-audit` 确认缩放可推导
-3. 写生成器（从 `.bbmodel` 生成，带 `--mirror`）
-4. 写这个模型的"源差异门"：逐面 uv 与源相等、alpha=255 的 texel 逐字节相等、包围盒一致、变体数一致
-5. `mcmodel gate <name>` + `processResources validateModels`
-6. 写摆场脚本，`shot --scene` 拍一张，确认主体在画面里
-7. 需要人裁定的常量用 `sweep` 一次扫完
-8. `compare` 并排交付，请人裁定观感
-
-判据分三层，不能跳：**数据层**（静态断言）→ **渲染语义层**（必须在游戏里看真实帧）→ **观感层**（只有人能定）。
-数据层全绿而人说"不一致"时，问题一定在 2 或 3，**不要回去调 1**。
-
-## 已知边界（工具修不了，动手前要先对齐）
-
-- 源 uv 每面是一个纯色 tile 时，游戏只能给出纯色面；视口的层次来自 alpha 堆叠与光照。要更细必须美术重画。
-- 1 格 = 16 px 决定小型物件的观感，与"贴图更粗"无关。
-- Blockbench 视口剔除近侧壳面，MC 不按顶点序剔除；"看得见内芯"只能靠 alpha 或真正开孔。
-
-## 长远方向
-
-- **声明式模型规格**：用一份 spec 描述多格、变体、动画帧、碰撞策略，替代为每个模型手写一个生成器。
-- **gate kit 抽包**：每条门写成对任意 MC mod 项目可复用的断言，而不是绑定本项目路径。
-- **观测层扩展到 BER / 实体 / 自定义渲染类型**：目前只覆盖方块模型与 GUI 图标。
-- **源视口基准库**：每个模型保存源视口与差异账本，回归时自动比对，不再靠人复看。
-- **CI 集成**：`mcmodel gate` 作为预提交门；观察层需要客户端，留在手动阶段。
-
-## 单独使用（分发）
-
-工具仓可以离开本项目单独跑：一带 `deploy/` 和 `mcmodel/` 的目录就是一套引擎。
-
-```bash
-python -m mcmodel list            # 58 条引擎命令
-python -m mcmodel gate-imports    # 24 条 CI 门
-```
-
-引擎不认识任何具体模组。需要工程信息时问 `project_paths`：mod_id 来自 `gradle.properties`
-（或 `MC_MOD_ID`），资源根由 mod_id 推导，美术判定目录由 `artwork_dir` / `MC_ARTWORK_DIR`
-决定（默认 `artwork`）。没有工程时，需要资源的门打印一行 `no mod project … nothing to audit`
-后跳过，而不是报错——跳过是结论，不是通过。
-
-项目要扩展能力，就把自己的命令表放在 `<project>/pipeline/registry.py` 里：
-引擎启动时用 importlib 加载它（没有这个文件就只跑引擎命令）。内容相关的门、生成器、
-图标合成规则、多格件几何都住在项目侧，引擎只负责调用与校验。
-
-### 纯度由门守，不靠人眼
-
-`gate-engine-purity` 拿 `<project>/artwork/index/engine_purity_terms.json`（项目侧生成：
-`python -m mcmodel engine-purity-terms`，当前 1029 条 id / 模型名 / 内部部件名，加上 mod_id）扫工具仓全文；
-命中即红，并报 文件:行:词。没有工程数据时只做结构检查：工具仓根目录只能放工具文件，
-散落的 tmp 目录与构建产物也算违约。注释里的示例一律用占位名（`<block>`、`a multi-cell piece`），
-因为引擎不认识任何一件家具。工程 Java 的 items/blocks/tabs 注册文件也按形态定位
-（`project_paths.java_source(kind)`），可用 `<project>/artwork/index/java_sources.json` 固定文件名。
-
-## 修剪进度
-
-判据：一个脚本算"接线"，指它出现在命令表、gradle 任务、CI 步骤里，或被别的脚本 import。
-`tools/deploy` 现在 **79 个脚本，0 个未接线**；项目侧内容脚本 **66 条命令住在 mod 仓的**
-`scripts/pipeline/`（`source-view` 的 Blockbench 视口、`export-source`、生成器与它们的门）。
-
-当前账目（实测）：
-
-- 命令表 **124 条** = 引擎 58 + 项目 66；CI 门 50 条 = 引擎 24 + 项目 26。
-- 引擎 24 条门全部能在纯工具仓里跑绿；需要工程数据的门在没有工程时显式跳过。
-- 项目表按文件存在与否加载（`_load_project_table()`）：归属由"这条命令是不是项目表声明的"决定，
-  `gate-registry` 守住脚本存在、命名与归属推导。
-
-踩过的坑（仍然成立）：
-
-- 重跑生成器会暴露"工具把内容改坏"的一类事故：拆分出来的部件继承共享的 `particle` 瓦片时，
-  `normalize_block_model_particles.py` 要把引用指回部件自己的瓦片，`gate-particles` 守这条。
-- `gate-references` 是门里唯一的反向检查：资源引用的模型/纹理/父模型/OBJ/MTL 必须真的存在。
-- `tools/mcmodel/cli.py` 的 `script_path()` 先找 `scripts/pipeline`、再找 `tools/deploy`：
-  方向永远是内容 → 工具链，工具链不认识内容。
-- 美术源与人工判定不住在工具仓：`artwork/model_sources/**`、`artwork/collision_profiles/`、
-  `artwork/piece_keys.json`、`artwork/overrides/*.json`、`artwork/index/*.json` 都由 `project_paths` 解析。
-  默认路径一变，所有门与预览必须走同一个解析器，否则会拿空 override 生成期望值。
-- 调色板与明暗例外也是内容数据：`artwork/index/recolor/{palettes,palette_shading,recolor_overrides}.json`
-  与 `artwork/index/model_lighting_exceptions.json`；引擎只提供读取与算法。
-
-还欠：
-
-- 提交：`tools` 子仓与 mod 仓的这一批改动都还在工作区。
-- 项目侧红门（与本轮工具修复无关）：`gate-render-parity` 的指纹过期、`gate-variant-labels-data`
-  的期望与数据不一致、`gate-party-lights` 的报表仍按旧的 core/shell 贴图命名检查、
-  `gate-assets`/`gate-instruments`/`gate-entryway` 与 `gate-generated-clean` 跟着按木种按木种变体等
-  资产改动过期。它们在项目仓修，不在工具仓。
-## 历史
-
-早期路线是"一键实装"（`deploy/cli.py` + `analyzer.py` + `codegen.py`：分析模型 → 生成 Block/Entity 骨架 → 输出清单）。
-它正确识别了"模型实装包含哪些学科"，但把产出定位成**代码**而不是**证据**，与现在的生成器+门路线冲突，已删除；
-需要时从 git 历史取回。它留下的最有价值的产物是 `IMPLEMENTATION_CONTRACT.md`，现在是实装前的必读清单。
-旧一代的 JS 工具已删除，旧实现留在仓库的 `legacy` 分支。
-
-`collision/` 与 `common/` 一度也被这样删掉，理由是"97 个脚本里没有任何一行 import 它们"。
-那个理由是错的，代价是构建链断了半个月才被发现：脚本先把目录塞进 `sys.path`，再写
-`from run import deploy_collision`——模块名是**文件**，不是目录，所以按目录名 grep 永远搜不到。
-现在 `gate-imports` 读 AST 而不是 grep：它按解释器的解析顺序还原每条 import，任何指向空气的
-import 都会让门变红。教训留在这里，因为下次"确认没人用"还会有人想到 grep。
-
-## 许可
-
-MIT，见 [LICENSE](LICENSE)。
+先写一条检查，再改资源。顺序反过来的话，改坏了没人知道——这个项目里最贵的错误，都是"看起来对、没人检查"的那一类。
