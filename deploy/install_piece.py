@@ -18,12 +18,20 @@ import _entry  # noqa: F401  按路径运行时把工具仓根放进 sys.path
 from mcmodel.registry import BY_NAME
 from engine.model.install import SpecError, load_spec, plan
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("spec", type=Path)
-    parser.add_argument("--dry-run", action="store_true", help="print the plan and stop")
-    parser.add_argument("--root", type=Path, default=TOOLS.parent)
-    args = parser.parse_args()
+TOOLS = Path(__file__).resolve().parents[1]
+
+
+def parser() -> argparse.ArgumentParser:
+    """The command line, built apart from the run so a gate can hold it."""
+    built = argparse.ArgumentParser(description=__doc__)
+    built.add_argument("spec", type=Path)
+    built.add_argument("--dry-run", action="store_true", help="print the plan and stop")
+    built.add_argument("--root", type=Path, default=TOOLS.parent)
+    return built
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
 
     try:
         spec = load_spec(args.spec)

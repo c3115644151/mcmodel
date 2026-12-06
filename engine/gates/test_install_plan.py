@@ -66,6 +66,22 @@ class InstallPlanTests(unittest.TestCase):
             load_spec(spec_file({"source": "s.bbmodel", "block_id": "p", "iconn": True}))
         self.assertIn("iconn", str(caught.exception))
 
+    def test_entry_point_builds_its_command_line(self):
+        """The facade's CLI named TOOLS without defining it, so --help died with NameError.
+
+        The entry is imported the way the launcher imports it — from its own directory, so the
+        _entry bootstrap runs — and then asked for its parser, which is where the missing name
+        used to blow up. A plan test cannot see this: the order was right and nothing ran.
+        """
+        deploy = str(TOOLS / "deploy")
+        sys.path.insert(0, deploy)
+        try:
+            import install_piece
+        finally:
+            sys.path.remove(deploy)
+        parsed = install_piece.parser().parse_args(["spec.json"])
+        self.assertEqual(parsed.root, ROOT)
+
     def test_missing_key_names_what_is_missing(self):
         with self.assertRaises(SpecError) as caught:
             load_spec(spec_file({"source": "s.bbmodel"}))
