@@ -21,8 +21,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
+from engine.fonts import label_font
 from engine.icons.crop import SLOT_BACKGROUND, slot_grid
 
 from engine.config import resolve
@@ -256,10 +257,7 @@ def main() -> int:
         rows = (len(panels) + per_row - 1) // per_row
         sheet = Image.new("RGBA", (per_row * (group_w + gap), rows * (size + label)), (24, 24, 28, 255))
         draw = ImageDraw.Draw(sheet)
-        try:
-            font = ImageFont.truetype("arial.ttf", 10)
-        except OSError:
-            font = ImageFont.load_default()
+        font = label_font(10)
         for index, (item, game, off) in enumerate(panels):
             gx = (index % per_row) * (group_w + gap)
             gy = (index // per_row) * (size + label)

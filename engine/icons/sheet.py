@@ -12,8 +12,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
+from engine.fonts import label_font
 from engine.project import ROOT
 
 from engine.icons.crop import SLOT_SIZE, slot_grid
@@ -64,10 +65,7 @@ def main() -> int:
     rows = (len(cells) + columns - 1) // columns
     sheet = Image.new("RGBA", (columns * cell, rows * (cell + label)), (30, 30, 34, 255))
     draw = ImageDraw.Draw(sheet)
-    try:
-        font = ImageFont.truetype("arial.ttf", 9)
-    except OSError:
-        font = ImageFont.load_default()
+    font = label_font(9)
     missing = 0
     for index, (item, crop) in enumerate(cells):
         x, y = (index % columns) * cell, (index // columns) * (cell + label)
