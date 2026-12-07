@@ -7,8 +7,9 @@ import math
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
+from engine.fonts import label_font as label_font_for
 from engine.project import ROOT
 from engine.icons.item_icon_preview import _project_view, render_projected_icon
 from engine.icons.item_icon_proxy import rotate_relative_to_vanilla_gui
@@ -65,8 +66,7 @@ def render(model: dict, report: dict, root: Path, output: Path, cell_size: int =
     views = (("isometric", "Iso"), ("front", "Front"), ("side", "Side"), ("top", "Top"))
     label_h = 24
     sheet = Image.new("RGBA", (cell_size * 2, (cell_size + label_h) * 2), (39, 39, 39, 255))
-    font_path = Path("C:/Windows/Fonts/msyh.ttc")
-    label_font = ImageFont.truetype(str(font_path), 13) if font_path.exists() else ImageFont.load_default()
+    label_font = label_font_for(13)
 
     for index, (view, title) in enumerate(views):
         sx, sy = (index % 2) * cell_size, (index // 2) * (cell_size + label_h)

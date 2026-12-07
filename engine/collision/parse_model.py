@@ -245,7 +245,9 @@ def all_bounds(cubes):
 
 if __name__ == '__main__':
     import sys
-    src = sys.argv[1] if len(sys.argv) > 1 else 'C:/Users/32800/Downloads/桌子 (1).bbmodel'
+    if len(sys.argv) < 2:
+        raise SystemExit('usage: python -m engine.collision.parse_model <file.bbmodel>')
+    src = sys.argv[1]
     cubes = load_cubes(src)
     print(f"加载 {len(cubes)} 个 cube 从 {src}")
     for c in cubes:
